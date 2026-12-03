@@ -28,7 +28,7 @@ input.invalid {background-color: #ffdddd}/* Mark input boxes that gets an error 
 <div class="hd"><img src="logo.png"/><h1><a href="/">TXMOD</a></h1></div>
 <div class="b f">
 <div id="msgbox" class="b"><h2>Error</h2><p><span id="msg_text"></span> <span id="sdets" onclick="show_details()">See more..</span><p id="dets"></p></p><button onclick="close_window()">Close</button></div>
-<form id="regForm" action="/wiz" method="post" onclick="return false;">
+<form id="regForm" action="/wiz" method="post">
   <h2>First Run Wizard</h2>
   
   <!-- <font size=6>Tasks List:  &#10004;</font> -->
@@ -58,7 +58,16 @@ input.invalid {background-color: #ffdddd}/* Mark input boxes that gets an error 
   <div class="tab"><p>Enable PPM passthru (PPMIN on local radio, PPMOUT on remote radio):</p>
     <input placeholder="Local Radio PPM IN..." oninput="this.className = ''" name="localPPMin" id="localPPMin" style="display:none" value="0">
     <input placeholder="Remote Radio PPM OUT..." oninput="this.className = ''" name="remotePPMOUT" id="remotePPMOUT" style="display:none" value="0">
-    <p><button type="button" id="rs0" onclick="doppm(1)">Yes, enable PPM passthru</button></p>
+    <p><select id="PassThruSelect" name="PassThruSelect" aria-label="PPM/SBUS Passthru">
+        <option value="0">Disable PPM/SBUS Passthru</option>
+        <option value="1">Enable PPM Passthru</option>
+        <option value="2">Enable SBUS1 Passthru</option>
+        <option value="3">Enable SBUS2_12CH Passthru</option>
+        <option value="4">Enable SBUS2_18CH Passthru</option>
+        <option value="5">Enable SBUS2/1 Passthru</option>
+        <option value="6">Enable SBUS1_NOFAIL Passthru</option>
+    </select></p>
+    <p><label><input type="checkbox" id="SBUSPPMFailsafe" name="SBUSPPMFailsafe" value="1" disabled> Failsafe</label></p>
   </div>
   <div class="tab"><p>Set PPM Failsafe?</p>
                 <p>This will allow you to record a snapshot of the current incoming PPM stream (right now!) and it will be used as the DEFAULT for PPM output (vehicle side) when the long-range 900x radios loose link, and the transmitter PPM is not available.</p>
@@ -403,8 +412,19 @@ function sendData(page) {
 };
 
 
+function updateSBUSPPMFailsafe() {
+  var mode = document.getElementById("PassThruSelect").value;
+  var failsafe = document.getElementById("SBUSPPMFailsafe");
+  failsafe.disabled = mode === "0" || mode === "6";
+  if (failsafe.disabled) {
+    failsafe.checked = false;
+  }
+}
+
 // on-page-load setup this....
 window.addEventListener("load", function () {
+  document.getElementById("PassThruSelect").addEventListener("change", updateSBUSPPMFailsafe);
+  updateSBUSPPMFailsafe();
 
   // ...and take over its submit event for that too. 
   form.addEventListener("submit", function (event) {

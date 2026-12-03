@@ -57,6 +57,17 @@
 
 #include "rfddefs.h"
 
+typedef enum
+{
+	DISABLE = 0,
+	PPM = 1,
+	SBUS1 = 2,
+	SBUS2_12CH = 3,
+	SBUS2_18CH = 4,
+	SBUS2_1 = 5,
+	SBUS1_NOFAIL = 6,
+} TPPMSBUSPassThruOption;
+
 const char PROGMEM kTEXTPLAIN[]  = "text/plain";
 const char PROGMEM kTEXTHTML[]   = "text/html";
 const char PROGMEM kACCESSCTL[]  = "Access-Control-Allow-Origin";
@@ -113,6 +124,9 @@ const char* kFlashMaps[7] = {
     "2MB (1024/1024)",
     "4MB (1024/1024)"
 };
+
+const char* PPM_PASSTHRU_WEB_ARG = "PassThruSelect";
+const char* SBUS_PPM_FAILSAFE_WEB_ARG = "SBUSPPMFailsafe";
 
 // convert git version and build date to string
 #define str(s) #s
@@ -912,6 +926,116 @@ void WebServerSend(int code, const char* content_type = NULL, const String& cont
 	}
 }
 
+int PassThruSettingToSBUSOutSetting(TPPMSBUSPassThruOption PassThruSelected)
+{
+	switch (PassThruSelected)
+	{
+		default:
+		case DISABLE:
+		case PPM:
+			return 0;
+		case SBUS1:
+			return 1;
+		case SBUS2_12CH:
+			return 2;
+		case SBUS2_18CH:
+			return 3;
+		case SBUS2_1:
+			return 4;
+		case SBUS1_NOFAIL:
+			return 5;
+	}
+}
+
+bool SetParamReturnWebErrorIfFailed(bool Remote, String ID, int Value, bool SaveAndReboot,
+		int ErrorCode, String &message, int QTYTries)
+{
+	String Prefix = Remote ? "RT" : "AT";
+	String ValueAsString = String(Value);
+
+    int retval = r900x_savesingle_param_and_verify_more_with_retry(Prefix,
+    		ID, ValueAsString, SaveAndReboot, QTYTries);
+    if ( retval < 0 ) {  //if remote verified, then activate local 900x Network Channel (ID)  and verify
+            message += "FAILED param saving to ";
+            message += (Remote ? "REMOTE" : "LOCAL");
+			message += " 900x radio. ";
+			message += Prefix + " " + ID + "->"+ValueAsString;
+            setNoCacheHeaders();
+            debug_serial_println(message);
+            WebServerSend(ErrorCode, FPSTR(kTEXTHTML), message);
+            return false;
+    }
+    else
+    {
+    	return true;
+    }
+}
+
+class TPin
+{
+public:
+	TPin(String Function1Param, String Function2Param);
+	typedef enum
+	{
+		DISABLE,
+		FUNCTION1,
+		FUNCTION2
+	} TFunction;
+	void SetFunction(TFunction Function);
+	void SetFunction(TFunction Function, int FunctionNumber);
+	bool SetParamsReturnWebErrorIfFailed(bool Remote, bool SaveAndReboot,
+			int ErrorCode, String &message, int QTYTries);
+private:
+	String _Function1Param;
+	String _Function2Param;
+	TFunction _Function;
+	int _FunctionNumber;
+};
+
+TPin::TPin(String Function1Param, String Function2Param)
+	: _Function1Param(Function1Param),
+	  _Function2Param(Function2Param)
+{
+}
+
+void TPin::SetFunction(TFunction Function)
+{
+	SetFunction(Function, 1);
+}
+
+void TPin::SetFunction(TFunction Function, int FunctionNumber)
+{
+	_Function = Function;
+	_FunctionNumber = FunctionNumber;
+}
+
+bool TPin::SetParamsReturnWebErrorIfFailed(bool Remote, bool SaveAndReboot,
+		int ErrorCode, String &message, int QTYTries)
+{
+	switch (_Function)
+	{
+		default:
+		case DISABLE:
+			return SetParamReturnWebErrorIfFailed(Remote, _Function1Param, 0, false, ErrorCode, message, QTYTries) &&
+					SetParamReturnWebErrorIfFailed(Remote, _Function2Param, 0, SaveAndReboot, ErrorCode, message, QTYTries);
+			break;
+		case FUNCTION1:
+			return SetParamReturnWebErrorIfFailed(Remote, _Function2Param, 0, false, ErrorCode, message, QTYTries) &&
+					SetParamReturnWebErrorIfFailed(Remote, _Function1Param, _FunctionNumber, SaveAndReboot, ErrorCode, message, QTYTries);
+			break;
+		case FUNCTION2:
+			return SetParamReturnWebErrorIfFailed(Remote, _Function1Param, 0, false, ErrorCode, message, QTYTries) &&
+					SetParamReturnWebErrorIfFailed(Remote, _Function2Param, _FunctionNumber, SaveAndReboot, ErrorCode, message, QTYTries);
+			break;
+	}
+}
+
+
+void handle_wiz_save_all()
+{
+
+}
+
 //---------------------------------------------------------------------------------
 // for /wiz url
 void handle_wiz_save() // accept updated param/s via POST, save them, then display standard 'edit' form with new data.
@@ -1094,13 +1218,38 @@ void handle_wiz_save() // accept updated param/s via POST, save them, then displ
 
     }
     // PPMIN and PPMOUT two on same page (4):
-    if((page == 4) && webServer.hasArg("localPPMin")) {
-        //ok = true;
-        int w3 = webServer.arg("localPPMin").toInt();
-        int w4 = webServer.arg("remotePPMOUT").toInt();
+    if((page == 4) && webServer.hasArg(PPM_PASSTHRU_WEB_ARG)) {
+    	TPPMSBUSPassThruOption PassThruSelected =
+    			(TPPMSBUSPassThruOption)(webServer.arg(PPM_PASSTHRU_WEB_ARG).toInt());
+    	String FailSafeAsText = webServer.arg(SBUS_PPM_FAILSAFE_WEB_ARG);
+    	printf("FailSafeAsText = %s\n", FailSafeAsText.c_str());
+    	int Failsafe = webServer.hasArg(SBUS_PPM_FAILSAFE_WEB_ARG) ? (webServer.arg(SBUS_PPM_FAILSAFE_WEB_ARG) == "1" ? 1 : 0) : 0;
+    	TPin RemotePassThru(PARAM_RCOUT_STR, PARAM_SBUSOUT_STR);
+    	TPin LocalPassThru(PARAM_RCIN_STR, PARAM_SBUSIN_STR);
+
+    	switch (PassThruSelected)
+    	{
+    		case DISABLE:
+    			RemotePassThru.SetFunction(TPin::TFunction::DISABLE);
+    			LocalPassThru.SetFunction(TPin::TFunction::DISABLE);
+    			break;
+    		case PPM:
+    			RemotePassThru.SetFunction(TPin::TFunction::FUNCTION1);
+    			LocalPassThru.SetFunction(TPin::TFunction::FUNCTION1);
+    			break;
+    		case SBUS1:
+    		case SBUS2_12CH:
+    		case SBUS2_18CH:
+    		case SBUS2_1:
+    		case SBUS1_NOFAIL:
+    			RemotePassThru.SetFunction(TPin::TFunction::FUNCTION2, PassThruSettingToSBUSOutSetting(PassThruSelected));
+    			LocalPassThru.SetFunction(TPin::TFunction::FUNCTION2);
+    			break;
+    	}
+
+    	//ok = true;
 
         int retval = -1;
-        int retval2 = -1;
         //int retval3 = -1;
 
         //ATS16=1
@@ -1151,39 +1300,16 @@ void handle_wiz_save() // accept updated param/s via POST, save them, then displ
           return;
         }
 
-        // activate remote 900x Network Channel (ID)  and verify  S3:NETID=
-        retval =    r900x_savesingle_param_and_verify_more("RT", PARAM_RCOUT_STR, String(w4), true);
-        if ( retval < 0 ) {  //if remote verified, then activate local 900x Network Channel (ID)  and verify
-                message += "FAILED param saving to REMOTE 900x radio. RT S17->"+String(w4);
-                setNoCacheHeaders();
-                debug_serial_println(message);
-                WebServerSend(201, FPSTR(kTEXTHTML), message);
-                return;
-        }
-
-        retval2 = r900x_savesingle_param_and_verify_more("AT", PARAM_RCIN_STR, String(w3), true);
-        // if it failed, retry, because the remote already succeeded and the local should too.
-        if ( retval2 < 0 ) { 
-        retval2 = r900x_savesingle_param_and_verify_more("AT", PARAM_RCIN_STR, String(w3), true);
-        }
-        if ( retval2 < 0 ) {  //if remote verified, then activate local 900x Network Channel (ID)  and verify
-                message += "FAILED param saving to LOCAL 900x radio. AT S16->"+String(w3);
-                setNoCacheHeaders();
-                debug_serial_println(message);
-                WebServerSend(202, FPSTR(kTEXTHTML), message);
-                return;
-        }
-       
-        // success, as both retval/s are now > 0
-        if ((retval > 0 ) && (retval2 > 0 )) { 
-            message = "SUCCESS param saving to LOCAL/REMOTE 900x radio. AT/RT S16/17->";
+        if (RemotePassThru.SetParamsReturnWebErrorIfFailed(true, false, 201, message, 1) &&
+			SetParamReturnWebErrorIfFailed(true, PARAM_SBUS_PPM_FAILSAFE, Failsafe, true, 201, message, 1) &&
+			LocalPassThru.SetParamsReturnWebErrorIfFailed(false, true, 202, message, 2))
+		{
+            message = "SUCCESS param saving to LOCAL/REMOTE 900x radio. AT/RT S16/17/18/19/31->";
             setNoCacheHeaders();
             debug_serial_println(message);
             WebServerSend(200, FPSTR(kTEXTHTML), message);
-            return;
         }
-
-      
+        return;
     }
 
 

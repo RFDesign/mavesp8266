@@ -367,6 +367,21 @@ int r900x_savesingle_param_and_verify_more(String prefix, String ParamID, String
     debug_serial_println(F("RETURN:PERFECT"));
     return 2;
 }
+
+int r900x_savesingle_param_and_verify_more_with_retry(
+		String prefix, String ParamID, String ParamVAL, bool save_and_reboot, int QTYTries) {
+	int Result;
+
+	for (int n = 0;
+		n < QTYTries &&
+			((Result = r900x_savesingle_param_and_verify_more(prefix, ParamID, ParamVAL, save_and_reboot)) < 0);
+		n++)
+	{
+	}
+
+	return Result;
+}
+
 //-------------------------------------------
 int r900x_savesingle_param_and_verify(String prefix, String ParamID, String ParamVAL) { 
     return r900x_savesingle_param_and_verify_more( prefix,  ParamID,  ParamVAL, true);
