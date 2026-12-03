@@ -248,6 +248,19 @@ int r900x_readsingle_param(String prefix, String ParamID) {
 //        String ParamNAME = line.substring(colon_offset+1,equals_offset); // TXPOWER
 //        String ParamVAL = line.substring(equals_offset+1,eol_offset);  // 30
 
+/**
+ * Enter command mode and apply a setting, retrying the write if needed.
+ *
+ * Numeric settings already at the requested value can skip the write.
+ * Factory reset and encryption key commands always run.
+ *
+ * @param prefix "AT" for the local radio or "RT" for the remote radio.
+ * @param ParamID Parameter identifier or command, such as &F or &E.
+ * @param ParamVAL Value to send. Use an empty string for &F.
+ * @param save_and_reboot True to commit and reboot after applying the setting.
+ * @return 1 if already set, 2 if saved and reboot requested, or 3 if staged.
+ *         Negative values indicate command-mode (-1), write (-2), or save (-3) failure.
+ */
 int r900x_savesingle_param_and_verify_more(String prefix, String ParamID, String ParamVAL, bool save_and_reboot) { 
 
     debug_serial_print(F("r900x_savesingle_param_and_verify "));
@@ -266,7 +279,7 @@ int r900x_savesingle_param_and_verify_more(String prefix, String ParamID, String
     
     // success, it's already set at that target val  
     // this  honors the save_and_reboot parameter by jumping to the save-and-reboot section, which it should.  
-    if (value == ParamVAL.toInt() ) { 
+    if (ParamID != F("&F") && ParamID != F("&E") && value == ParamVAL.toInt()) {
         if ( save_and_reboot ) {
             debug_serial_println(F("val already set, jumping to save-and-reboot anyway"));
             actually_write = false;   //continues below
@@ -323,49 +336,39 @@ int r900x_savesingle_param_and_verify_more(String prefix, String ParamID, String
             return 3;
         } 
     }
-
-    if ( save_and_reboot )  { 
-        int param_save_counter = 0;
-        while (param_save_counter < 5) {
-
-            // save params AND take out of command mode via a quick reboot
-            String savecmd = prefix+"&W\r\n"; // "AT&W\r\n
-            debug_serial_print (savecmd); // debug only.
-            Serial.write(savecmd.c_str());
-            Serial.flush(); // output buffer flush
-
-            bool ok = SmartSerial->expect("OK",1000); 
-            if ( ok ) { 
-                debug_serial_println(F(" GOT OK Response from radio.\n"));
-                //flush_rx_serial();
-
-                // save params AND take out of command mode via a quick reboot
-                String rebootcmd = prefix+"Z\r\n"; // "ATZ\r\n"
-                debug_serial_print(rebootcmd); // debug only.
-                Serial.write(rebootcmd.c_str());
-                Serial.flush(); // output buffer flush
-
-                delay(150);
-                // TODO ? ok = SmartSerial->expect("RTZ",200);
-                flush_rx_serial(); // - ie 'RTZ' response
-                break;
-
-            } else { 
-                debug_serial_println(F("FALED-TO-GET OK Response from radio. - retrying:\n"));
-                delay(100); // might help by delaying the retry a bit.
-                param_save_counter++;
-            } 
-
-            if (param_save_counter == 5) {
-                // if 5 retries exceeded, return error.
-                debug_serial_println(F("RETURN:no response to param save request - 5 retries exceeded")); 
-                return -3;
-            }
-        }
-    }
+    if (save_and_reboot)
+        return r900x_save_and_reboot(prefix) ? 2 : -3;
 
     debug_serial_println(F("RETURN:PERFECT"));
     return 2;
+}
+
+/**
+ * Persist staged settings with &W, then issue Z once the save is acknowledged.
+ *
+ * @pre The local radio is already in command mode. For RT commands, the
+ *      remote radio must still be reachable on the current link.
+ * @param prefix "AT" for the local radio or "RT" for the remote radio.
+ * @return True if the save was acknowledged and the reboot command was sent.
+ *         False if no save acknowledgement was received after five attempts.
+ */
+bool r900x_save_and_reboot(String prefix)
+{
+    String saveCommand = prefix + "&W\r\n";
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        Serial.write(saveCommand.c_str());
+        Serial.flush();
+        if (SmartSerial->expect("OK", 1000)) {
+            String rebootCommand = prefix + "Z\r\n";
+            Serial.write(rebootCommand.c_str());
+            Serial.flush();
+            delay(150);
+            flush_rx_serial();
+            return true;
+        }
+        delay(100);
+    }
+    return false;
 }
 
 int r900x_savesingle_param_and_verify_more_with_retry(

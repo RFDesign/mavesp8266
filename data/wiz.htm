@@ -35,9 +35,9 @@ input.invalid {background-color: #ffdddd}/* Mark input boxes that gets an error 
   <div id=r0 class="task"><div id=t0 class="left"></div><p>Power on Radios and Link them</p></div>
   <div id=r1 class="task"><div id=t1 class="left"></div><p>Radio NetworkID change</p></div>
   <div id=r2 class="task"><div id=t2 class="left"></div><p>Encryption</p></div>
-  <div id=r3 class="task"><div id=t3 class="left"></div><p>Enable PPM passthru</p></div>
-  <div id=r4 class="task"><div id=t4 class="left"></div><p>Set PPM failsafe settings</p></div>
-  <div id=r5 class="task"><div id=t5 class="left"></div><p>PPM failsafe test</p></div>
+  <div id=r3 class="task"><div id=t3 class="left"></div><p>Enable PPM/SBUS passthru</p></div>
+  <div id=r4 class="task"><div id=t4 class="left"></div><p>Set PPM/SBUS failsafe settings</p></div>
+  <div id=r5 class="task"><div id=t5 class="left"></div><p>PPM/SBUS failsafe test</p></div>
   
     
   <!-- One "tab" for each step in the form: -->
@@ -55,9 +55,9 @@ input.invalid {background-color: #ffdddd}/* Mark input boxes that gets an error 
     <button type="button" id="rs" onclick="disableencryption()">Disable encryption</button> 
     <button type="button" id="rs" onclick="randomisesecret()">Enable and generate secret</button>
   </div>
-  <div class="tab"><p>Enable PPM passthru (PPMIN on local radio, PPMOUT on remote radio):</p>
-    <input placeholder="Local Radio PPM IN..." oninput="this.className = ''" name="localPPMin" id="localPPMin" style="display:none" value="0">
-    <input placeholder="Remote Radio PPM OUT..." oninput="this.className = ''" name="remotePPMOUT" id="remotePPMOUT" style="display:none" value="0">
+  <div class="tab"><p>Enable PPM/SBUS passthru (PPM/SBUS IN on local radio, PPM/SBUS OUT on remote radio):</p>
+    <input placeholder="Local Radio PPM/SBUS IN..." oninput="this.className = ''" name="localPPMin" id="localPPMin" style="display:none" value="0">
+    <input placeholder="Remote Radio PPM/SBUS OUT..." oninput="this.className = ''" name="remotePPMOUT" id="remotePPMOUT" style="display:none" value="0">
     <p><select id="PassThruSelect" name="PassThruSelect" aria-label="PPM/SBUS Passthru">
         <option value="0">Disable PPM/SBUS Passthru</option>
         <option value="1">Enable PPM Passthru</option>
@@ -69,15 +69,15 @@ input.invalid {background-color: #ffdddd}/* Mark input boxes that gets an error 
     </select></p>
     <p><label><input type="checkbox" id="SBUSPPMFailsafe" name="SBUSPPMFailsafe" value="1" disabled> Failsafe</label></p>
   </div>
-  <div class="tab"><p>Set PPM Failsafe?</p>
-                <p>This will allow you to record a snapshot of the current incoming PPM stream (right now!) and it will be used as the DEFAULT for PPM output (vehicle side) when the long-range 900x radios loose link, and the transmitter PPM is not available.</p>
+  <div class="tab"><p>Set PPM/SBUS Failsafe?</p>
+                <p>This will allow you to record a snapshot of the current incoming PPM/SBUS stream (right now!) and it will be used as the DEFAULT for PPM/SBUS output (vehicle side) when the long-range 900x radios loose link, and the transmitter PPM/SBUS is not available.</p>
                 <p>Please ensure your RC sticks and switches are set in the position you want for FAILSAFE. If using an Autopilot, we recommend RTL or Return-To-Launch. If not, we recommend settings that will keep your aircraft in slow circling stable flight for as long as possible.</p>
                 <p>Press one of the buttons below, then "Next" to save.</p>
-    <input placeholder="Remote Radio PPM FailSafe Default..." oninput="this.className = ''" name="remoteDefaultPPM" id="remoteDefaultPPM" style="display:none">
-    <p><button type="button" id="rs" onclick="doppmfailsafe(1)">Yes, Record PPM stream for PPM Failsafe for me when "Next" is clicked.</button>
+    <input placeholder="Remote Radio PPM/SBUS FailSafe Default..." oninput="this.className = ''" name="remoteDefaultPPM" id="remoteDefaultPPM" style="display:none">
+    <p><button type="button" id="rs" onclick="doppmfailsafe(1)">Yes, Record PPM/SBUS stream for PPM/SBUS Failsafe for me when "Next" is clicked.</button>
     <button type="button" id="rs" onclick="doppmfailsafe(0)">No, I am not using that feature.</button></p>
   </div>
-  <div class="tab"><p>Are your PPM failsafe settings actually tested?</p>
+  <div class="tab"><p>Are your PPM/SBUS failsafe settings actually tested?</p>
                    <p>Please do not turn your Transmitter or TXMOD off right now, or you will not be able to click 'Yes'. When this wizard is complete, please check what your aircraft actually does when the transmitter and TXMOD are turned OFF.</p>
     <p><input placeholder="Have you Tested what happens when your TXMOD and Transmitter are turned OFF..." oninput="this.className = ''" name="confirmtest" id="confirmtest"></p>
     <p><button type="button" id="rs" onclick="dotest()">Yes, I know this can crash my aircraft if I set it wrong.</button></p>
@@ -140,8 +140,16 @@ function showTab(n) {
 
 }
 
-// user requests, then we trigger ajax event, which actually changes tab with nextPrev on success.
 var direction;
+/**
+ * Navigate the wizard after validating the current step on forward moves.
+ *
+ * Steps 2 and 3 keep their values in the form. Step 4 submits those values
+ * together with the passthrough settings before advancing.
+ *
+ * @param {number} n Direction. Use 1 for Next or -1 for Previous.
+ * @returns {false|undefined} False if validation fails, otherwise undefined.
+ */
 function attemptNextPrev(n) { 
 
 
@@ -149,6 +157,10 @@ function attemptNextPrev(n) {
   if (n == 1 && !validateForm()) return false;
 
   direction = n; // save for after ajax so we know whih direction to move.
+  if (n === 1 && (currentTab === 1 || currentTab === 2)) {
+    nextPrev(n);
+    return;
+  }
 
   // make Next button say "working"...
   if ( n == 1 ) {  // forward
@@ -348,7 +360,7 @@ function doppm(state) {
     document.getElementById("localPPMin").value =  state;
     document.getElementById("remotePPMOUT").value =  state;
     
-    document.getElementById("rs0").innerHTML = state == 1 ? "Disable PPM passthru" : "Yes, enable PPM passthru";
+    document.getElementById("rs0").innerHTML = state == 1 ? "Disable PPM/SBUS passthru" : "Yes, enable PPM/SBUS passthru";
     document.getElementById("rs0").addEventListener('click', function(e) {
       doppm(state == 1 ? 0 : 1);
       }, false);
@@ -376,11 +388,28 @@ function dotest() {
 // Access the form element...
 var form = document.getElementById("regForm");
 
-// this is how we push form data to server
+/**
+ * POST the current form values to /wiz and advance on a successful reply.
+ *
+ * The combined radio save gets a longer timeout. Navigation is disabled
+ * while the request is pending so a second click cannot start another save.
+ *
+ * @param {number} page One-based wizard action sent in the page field.
+ * @returns {void}
+ */
 function sendData(page) {
 
     var XHR = new XMLHttpRequest();
-    XHR.timeout = 30000;
+    XHR.timeout = page === 4 ? 120000 : 30000;
+    var nextButton = document.getElementById("nextBtn");
+    var prevButton = document.getElementById("prevBtn");
+    nextButton.disabled = prevButton.disabled = true;
+    XHR.addEventListener("loadend", function() {
+      nextButton.disabled = prevButton.disabled = false;
+    });
+    XHR.addEventListener("timeout", function() {
+      noTabChange(direction, "Timed out waiting for the radio settings to save.");
+    });
     // Bind the FormData object and the form element
     var FD = new FormData(form);
     FD.append("page", page);
@@ -403,7 +432,7 @@ function sendData(page) {
     });
     // Define what happens in case of error
     XHR.addEventListener("error", function(event) {
-      alert_window('Something went wrong while sending your request.\r\nVerify your TXMOD is operational and power-cycle it if necessary.', event.message);
+      noTabChange(direction, event.message || "Could not reach the TXMOD.");
     });
     // Set up our request
     XHR.open("POST", "/wiz");
@@ -412,6 +441,14 @@ function sendData(page) {
 };
 
 
+/**
+ * Synchronize the Failsafe checkbox with the selected passthrough mode.
+ *
+ * Disable and SBUS1_NOFAIL clear and disable the checkbox. Disabled inputs
+ * are omitted from the form submission.
+ *
+ * @returns {void}
+ */
 function updateSBUSPPMFailsafe() {
   var mode = document.getElementById("PassThruSelect").value;
   var failsafe = document.getElementById("SBUSPPMFailsafe");
