@@ -32,6 +32,7 @@ int r900x_getparams(String filename, bool factory_reset_first);
 bool r900x_saveparams(String filename);
 int r900x_savesingle_param_and_verify(String prefix, String ParamID, String ParamVAL); 
 int r900x_savesingle_param_and_verify_more(String prefix, String ParamID, String ParamVAL, bool save_and_reboot);
+bool r900x_save_and_reboot(String prefix);
 int r900x_savesingle_param_and_verify_more_with_retry(
 		String prefix, String ParamID, String ParamVAL, bool save_and_reboot, int QTYTries);
 int r900x_readsingle_param(String prefix, String ParamID);

@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "VERSION=V992.18"
+set "VERSION=V992.19"
 
 platformio run -e esp12e -t buildprog || exit /b 1
 platformio run -e esp12e -t buildfs || exit /b 1

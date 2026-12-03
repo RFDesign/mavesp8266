@@ -866,44 +866,6 @@ int wiz_param_helper( String ParamID, String ParamVAL, bool save_and_reboot  ) {
     return -1; //should never be returned, but needed to quieten compiler warnings.
 } 
 //---------------------------------------------------------------------------------
-// tries to save to remote first, and if that works, tries twice to save to local.
-// in any case, it returns HTTP codes 200 for success, and 201 for remote fail, and 202 for local fail.
-void wiz_param_saver( String ParamID, String ParamVAL ) { 
-
-    // returns 200, 201, or 202
-    int retval = wiz_param_helper( ParamID, ParamVAL, true);  // true means save-and-reboot after setting param
-
-    String message = "";
-
-    // saving to remote failed, advise of that        
-    if ( retval == 201 ) {
-        debug_serial_println("B2");
-        message = "FAIL param saving to REMOTE 900x radio. RT ";
-        message += ParamID+"->"+ParamVAL;
-        setNoCacheHeaders();
-        WebServerSend(201, FPSTR(kTEXTHTML), message);
-        return;
-    }
-    // saving to local failed, advise of that          
-    if ( retval == 202 ) {
-        debug_serial_println("C2");
-        message = "FAIL param saving to LOCAL 900x radio. AT ";
-        message += ParamID+"->"+ParamVAL;
-        setNoCacheHeaders();
-        WebServerSend(202, FPSTR(kTEXTHTML), message);
-        return;
-    } 
-    //if ( retval == 200 ) {
-        message = "SUCCESS param saving to REMOTE & LOCAL 900x radio. AT ";
-        message += ParamID+"->"+ParamVAL;
-        debug_serial_println("E2");
-        setNoCacheHeaders();
-        debug_serial_println(message);
-        WebServerSend(200, FPSTR(kTEXTHTML), message);
-        return;
-    //}
-
-}
 
 void WebServerSendError(int code, const String& content = String(""))
 {
@@ -1029,9 +991,37 @@ bool TPin::SetParamsReturnWebErrorIfFailed(bool Remote, bool SaveAndReboot,
 }
 
 
-//---------------------------------------------------------------------------------
-// for /wiz url
-void handle_wiz_save() // accept updated param/s via POST, save them, then display standard 'edit' form with new data.
+/**
+ * Apply a wizard setting to the remote radio first, then the local radio.
+ *
+ * @param ID Radio parameter identifier or command, such as &F.
+ * @param Value Text value to send. Use an empty string for &F.
+ * @param SaveAndReboot Whether to persist the change and reboot immediately.
+ * @param FailureMessage Text to send to the browser if either radio fails.
+ * @return True if both radios accepted the operation. False after sending an error reply.
+ */
+static bool SaveWizardRadioSetting(String ID, String Value, bool SaveAndReboot, const char *FailureMessage)
+{
+    int result = wiz_param_helper(ID, Value, SaveAndReboot);
+    if (result == 200)
+        return true;
+
+    setNoCacheHeaders();
+    WebServerSend(result, FPSTR(kTEXTHTML), String(FailureMessage) +
+        (result == 201 ? " (remote radio)" : result == 202 ? " (local radio)" : ""));
+    return false;
+}
+
+/**
+ * Handle a wizard POST to /wiz using the submitted page number and form fields.
+ *
+ * Page 4 validates and stages network ID, encryption, passthrough and failsafe
+ * settings on both radios before committing. It saves and reboots the remote
+ * radio first while the local radio can still reach it on the original link.
+ * A staging failure skips the commit. A failure after the remote commit can
+ * leave the radios on different settings. The result is sent through webServer.
+ */
+void handle_wiz_save()
 {
     debug_serial_println("handle_wiz_save()");
     gWizSaveReplyRequired = true;
@@ -1080,143 +1070,36 @@ void handle_wiz_save() // accept updated param/s via POST, save them, then displ
         return;
 
     }    
-    //NETID
-    if((page == 2) && webServer.hasArg("localC")) {
-        //ok = true;
-    	//printf("Handling NETID page\n");
-
-        int w1 = webServer.arg("localC").toInt(); // convert to int and back removes any whitespace and \r\n etc.
-        String Sw1 = String(w1);
-
-        // disable encryption first and reboot 
-    	//printf("Disabling encryption and rebooting\n");
-        int retval = wiz_param_helper( PARAM_ENCRYPT_STR, "0" , true); 
-		    delay(500);
-        if (retval != 200 ) {
-            if (retval == 201) {
-                message += "FAILED to set S15=0 on remote radio.";
-            } else if (retval == 202) {
-                message += "FAILED to set S15=0 on local radio.";
-            }
-		    setNoCacheHeaders();
-		    WebServerSend(retval, FPSTR(kTEXTHTML), message);
-	    	//printf("Failed to set encryption to 0\n");
-		    return;
+    if (page == 4) {
+        String encryption = webServer.arg("localEE");
+        String key = webServer.arg("localE");
+        String networkID = webServer.arg("localC");
+        String mode = webServer.arg(PPM_PASSTHRU_WEB_ARG);
+        networkID.trim();
+        if (networkID.length() == 0 || networkID.length() > 3 ||
+            strspn(networkID.c_str(), "0123456789") != (size_t)networkID.length() ||
+            networkID.toInt() > 255 || (encryption != "0" && encryption != "1") ||
+            (encryption == "1" && (key.length() != 32 || strspn(key.c_str(), "0123456789abcdefABCDEF") != 32)) ||
+            mode.length() != 1 || mode[0] < '0' || mode[0] > '6') {
+            setNoCacheHeaders();
+            WebServerSend(203, FPSTR(kTEXTHTML), "FAILED: invalid Network ID, encryption, or passthrough settings.");
+            return;
         }
 
-        //remove cached radio parameter files prior to factory-reset
         SPIFFS.remove(RFD_REM_PAR);
         SPIFFS.remove(RFD_LOC_PAR);
 
-        // factory default the radio/s to (a) put them in a good state, and (b) clear any encryption key for later...
-        // disable encryption via factory default and reboot
-        //printf("Setting modems to factory defaults\n");
-        retval = wiz_param_helper( "&F", "" , true); 
-		    delay(250);
-        if (retval != 200) {        
-            if (retval == 201) {
-                message += "FAILED to factory-default remote radio.";
-            } else if (retval == 202) {
-                message += "FAILED to factory-default local radio.";
-            }
-		    setNoCacheHeaders();
-		    WebServerSend(retval, FPSTR(kTEXTHTML), message);
-	    	//printf("Failed to set mdm to factory defaults\n");
-		    return;
-        }
+        if (!SaveWizardRadioSetting("&F", "", false, "FAILED to factory-default radio.") ||
+            !SetParamReturnWebErrorIfFailed(false, PARAM_STATLED_STR, 1, false, 202, message, 2) ||
+            !SaveWizardRadioSetting(PARAM_NETID_STR, String(networkID.toInt()), false, "FAILED to set Network ID.") ||
+            !SaveWizardRadioSetting(PARAM_ENCRYPT_STR, encryption, false, "FAILED to set encryption mode.") ||
+            (encryption == "1" && !SaveWizardRadioSetting("&E", key, false, "FAILED to set encryption key.")))
+            return;
 
-        //printf("Setting STATLED param\n");
-        retval = r900x_savesingle_param_and_verify_more("AT", PARAM_STATLED_STR, "1", true);
-		    delay(250);
-        if (retval <= 0) {
-            message += "FAILED to set local radio ATS21 to 1";
-		    setNoCacheHeaders();
-		    WebServerSend(retval, FPSTR(kTEXTHTML), message);
-		    return;
-        }
-
-        //printf("Setting NETID param\n");
-		// after a factory-default, THEN set the netid in both radio/s as the first step in the process.
-        wiz_param_saver( PARAM_NETID_STR, Sw1 ); // non-returning, emits http response, saves and reboots radios after
-        //printf("Done\n");
-    }
-
-    // ENCRYPTION
-    if((page == 3) && webServer.hasArg("localE")) {
-        //ok = true;
-
-        String w2 = webServer.arg("localE").c_str();
-        int EE = webServer.arg("localEE").toInt(); // convert to int and back removes any whitespace and \r\n etc.
-
-        int retval = -1;
-        //int retval2 = -1;
-        //int retval3 = -1;
-
-        // first test if the remote radio is present by trying to read a parameter from it...
-        int val = r900x_readsingle_param("RT", PARAM_FORMAT_STR);
-        bool linktest = false;
-        if (val >= 35) { // success
-            //message = "remote link tested OK";
-            linktest = true;
-            
-        } else { 
-            message = "FAILED link test to REMOTE 900x radio, check settings. RT S0->"+String(val);
-        }
-
-        // don't try to enable encryption if link didn't test OK.
-        if ( linktest ) {
-
-            // disable encryption
-            if ( EE == 0 ){ 
-
-                   wiz_param_saver( PARAM_ENCRYPT_STR, "0" ); // non-returning, emits http response, saves and reboots radios after
-            }
-
-            // enable encryption - warning, a prerequisite to this succeeding is that u MUST have disabled 
-            // encryption with S15=0 and a reboot before doing this.
-            if ( EE == 1 ){ 
-
-                 // cache last-used encryption key to spiffs to display later if needed
-                 
-                if (w2.length() > 30 ) { // basic check, file should exist and have at least 30 bytes in it to be plausible
-
-                     File encfile = SPIFFS.open(RFD_ENC_KEY, "w");
-                     encfile.println(w2);
-                     encfile.close();
-                     debug_serial_println("Wrote Enc Key to /key.txt");
-
-                    // enable encryption first but don't reboot
-                    retval = wiz_param_helper( PARAM_ENCRYPT_STR, "1" , false); 
-                    if (retval != 200 ) {
-                        message += "FAILED to set S15=1 on one or more of the radios.";
-                    }
-
-                    // set key with save and  reboot
-                    if (retval == 200 ) {  // check retval and continue to enable encryption if asked for.
-                        wiz_param_saver( "&E", w2 );
-                    } 
-
-
-                } else {
-                    message = "FAILED requested encryption key too short. ";
-                }
-            }
-
-        }
-
-        message += "FAILED problem executing request for encryption enable/disable.";
-        setNoCacheHeaders();
-        webServer.send(203, FPSTR(kTEXTHTML), message);
-        return;
-
-    }
-    // PPMIN and PPMOUT two on same page (4):
-    if((page == 4) && webServer.hasArg(PPM_PASSTHRU_WEB_ARG)) {
     	TPPMSBUSPassThruOption PassThruSelected =
-    			(TPPMSBUSPassThruOption)(webServer.arg(PPM_PASSTHRU_WEB_ARG).toInt());
-    	String FailSafeAsText = webServer.arg(SBUS_PPM_FAILSAFE_WEB_ARG);
-    	printf("FailSafeAsText = %s\n", FailSafeAsText.c_str());
-    	int Failsafe = webServer.hasArg(SBUS_PPM_FAILSAFE_WEB_ARG) ? (webServer.arg(SBUS_PPM_FAILSAFE_WEB_ARG) == "1" ? 1 : 0) : 0;
+    			(TPPMSBUSPassThruOption)mode.toInt();
+    	int Failsafe = PassThruSelected != DISABLE && PassThruSelected != SBUS1_NOFAIL &&
+            webServer.arg(SBUS_PPM_FAILSAFE_WEB_ARG) == "1";
     	TPin RemotePassThru(PARAM_RCOUT_STR, PARAM_SBUSOUT_STR);
     	TPin LocalPassThru(PARAM_RCIN_STR, PARAM_SBUSIN_STR);
 
@@ -1240,64 +1123,38 @@ void handle_wiz_save() // accept updated param/s via POST, save them, then displ
     			break;
     	}
 
-    	//ok = true;
-
-        int retval = -1;
-        //int retval3 = -1;
-
-        //ATS16=1
-        //RTS17=1
-        // and while we are at it, enable local STAT LED:
-        //ATS21=1 
-
-        // ... also , side effect, set ATS21=1 but ignore all its output and don't reboot.
-        r900x_savesingle_param_and_verify_more("AT", PARAM_STATLED_STR, "1", false);
-
-        // find if remote end is an X2, if it is increase frame length
-        int val = r900x_readsingle_param("RT", "I4");
-        if (val >= 0) { // success
-          if(val >= 10) { // if the modem is a series 2 
-            int retval = wiz_param_helper( PARAM_FRAMELEN_STR, "4000" , true); //set the frame size higher on both ends and reboot
-            if(retval == 200 ){
-              delay(800);   // just did a reboot, so wait
-            } else {
-              if (retval == 201) {
-                message += "FAILED to set frame len on remote radio.";
-              } else if (retval == 202) {
-                message += "FAILED to set frame len on local radio.";
-              }
-              setNoCacheHeaders();
-              WebServerSend(retval, FPSTR(kTEXTHTML), message);
-              return;
-            }
-          }
-        } else {  // failed to read the remote device board revision
-          message += "FAILED to read Board Rev on REMOTE 900x radio, RTI4";
-          setNoCacheHeaders();
-          WebServerSend(retval, FPSTR(kTEXTHTML), message);
-          return;
+        int boardRevision = r900x_readsingle_param("RT", "I4");
+        if (boardRevision < 0) {
+            setNoCacheHeaders();
+            WebServerSend(201, FPSTR(kTEXTHTML), "FAILED to read remote radio board revision.");
+            return;
         }
-
-        // increase the data rate to 125 K to allow more bandwidth for ppm as it is struugling to get enough ppm streams through
-        retval = wiz_param_helper( PARAM_AIR_SPEED_STR, "125" , true); //set the frame size higher on both ends and reboot
-        if(retval == 200 ){
-          delay(600);   // just did a reboot, so wait
-        } else {
-          if (retval == 201) {
-            message += "FAILED to set air speed on remote radio.";
-          } else if (retval == 202) {
-            message += "FAILED to set air speed on local radio.";
-          }
-          setNoCacheHeaders();
-          WebServerSend(retval, FPSTR(kTEXTHTML), message);
-          return;
-        }
+        if ((boardRevision >= 10 &&
+             !SaveWizardRadioSetting(PARAM_FRAMELEN_STR, "4000", false, "FAILED to set frame length.")) ||
+            !SaveWizardRadioSetting(PARAM_AIR_SPEED_STR, "125", false, "FAILED to set air speed."))
+            return;
 
         if (RemotePassThru.SetParamsReturnWebErrorIfFailed(true, false, 201, message, 1) &&
-			SetParamReturnWebErrorIfFailed(true, PARAM_SBUS_PPM_FAILSAFE, Failsafe, true, 201, message, 1) &&
-			LocalPassThru.SetParamsReturnWebErrorIfFailed(false, true, 202, message, 2))
-		{
-            message = "SUCCESS param saving to LOCAL/REMOTE 900x radio. AT/RT S16/17/18/19/31->";
+            SetParamReturnWebErrorIfFailed(true, PARAM_SBUS_PPM_FAILSAFE, Failsafe, false, 201, message, 1) &&
+            LocalPassThru.SetParamsReturnWebErrorIfFailed(false, false, 202, message, 2))
+        {
+            // Commit remotely while the local radio is still on the original link.
+            if (!r900x_save_and_reboot("RT")) {
+                setNoCacheHeaders();
+                WebServerSend(201, FPSTR(kTEXTHTML), "FAILED to save remote radio settings.");
+                return;
+            }
+            if (!r900x_save_and_reboot("AT")) {
+                setNoCacheHeaders();
+                WebServerSend(202, FPSTR(kTEXTHTML), "FAILED to save local radio settings after rebooting the remote radio.");
+                return;
+            }
+            if (encryption == "1") {
+                File encfile = SPIFFS.open(RFD_ENC_KEY, "w");
+                encfile.println(key);
+                encfile.close();
+            }
+            message = "SUCCESS settings saved to both radios.";
             setNoCacheHeaders();
             debug_serial_println(message);
             WebServerSend(200, FPSTR(kTEXTHTML), message);
