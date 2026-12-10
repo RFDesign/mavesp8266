@@ -67,7 +67,7 @@ input.invalid {background-color: #ffdddd}/* Mark input boxes that gets an error 
         <option value="5">Enable SBUS2/1 Passthru</option>
         <option value="6">Enable SBUS1_NOFAIL Passthru</option>
     </select></p>
-    <p><label><input type="checkbox" id="SBUSPPMFailsafe" name="SBUSPPMFailsafe" value="1" disabled> Failsafe</label></p>
+    <p><label><input type="checkbox" id="SBUSPPMFailsafe" name="SBUSPPMFailsafe" value="1" disabled>Failsafe on modem link loss (S31)</label></p>
   </div>
   <div class="tab"><p>Set PPM/SBUS Failsafe?</p>
                 <p>This will allow you to record a snapshot of the current incoming PPM/SBUS stream (right now!) and it will be used as the DEFAULT for PPM/SBUS output (vehicle side) when the long-range 900x radios loose link, and the transmitter PPM/SBUS is not available.</p>
@@ -77,8 +77,8 @@ input.invalid {background-color: #ffdddd}/* Mark input boxes that gets an error 
     <p><button type="button" id="rs" onclick="doppmfailsafe(1)">Yes, Record PPM/SBUS stream for PPM/SBUS Failsafe for me when "Next" is clicked.</button>
     <button type="button" id="rs" onclick="doppmfailsafe(0)">No, I am not using that feature.</button></p>
   </div>
-  <div class="tab"><p>Are your PPM/SBUS failsafe settings actually tested?</p>
-                   <p>Please do not turn your Transmitter or TXMOD off right now, or you will not be able to click 'Yes'. When this wizard is complete, please check what your aircraft actually does when the transmitter and TXMOD are turned OFF.</p>
+  <div class="tab"><p>Remember to test your failsafe settings before operating.</p>
+                   <p>Please do not turn off the TXMOD.</p>
     <p><input placeholder="Have you Tested what happens when your TXMOD and Transmitter are turned OFF..." oninput="this.className = ''" name="confirmtest" id="confirmtest"></p>
     <p><button type="button" id="rs" onclick="dotest()">Yes, I know this can crash my aircraft if I set it wrong.</button></p>
 
@@ -366,21 +366,20 @@ function doppm(state) {
       }, false);
 } 
 
-function doppmfailsafe(state) { 
+/**
+ * Set whether the wizard should record the current PPM/SBUS failsafe values.
+ * @param {number} state Use 1 to record or 0 to skip.
+ * @returns {void}
+ */
+function doppmfailsafe(state) {
+    var mode = document.getElementById("PassThruSelect").value;
+    var recordFailsafe = state === 1 && mode !== "0";
+    document.getElementById("remoteDefaultPPM").value = recordFailsafe ? "1" : "0";
 
-    if ( state == 1 ) { 
-
-        if ( did_user_enable_ppm_passthrough == 1 ) { 
-            document.getElementById("remoteDefaultPPM").value =  1;
-        } else { 
-            alert_window("You have PPM-passthrough disabled on the previous page. This means it is not possible to set the failsafe.", "Change de PPM-passthrough setting or click \"No\"");
-            document.getElementById("remoteDefaultPPM").value =  0;
-        } 
-    } else { 
-         document.getElementById("remoteDefaultPPM").value =  0;
+    if (state === 1 && mode === "0") {
+        alert_window("PPM/SBUS passthrough is disabled on the previous page. Enable it to record failsafe values.", "Change the PPM/SBUS passthrough setting or click \"No\".");
     }
-
-} 
+}
 function dotest() { 
     document.getElementById("confirmtest").value =  "Yes";
 }
