@@ -50,23 +50,12 @@
 
 #include "txmod_debug.h"
 #include "rfd900x.h"
-
 #include "updater.h"  // const char PROGMEM UPDATER[] , allows us to embed a copy of update.htm for the /updatepage
 
 #include "sport/autopilotselection.h"
 
 #include "rfddefs.h"
-
-typedef enum
-{
-	DISABLE = 0,
-	PPM = 1,
-	SBUS1 = 2,
-	SBUS2_12CH = 3,
-	SBUS2_18CH = 4,
-	SBUS2_1 = 5,
-	SBUS1_NOFAIL = 6,
-} TPPMSBUSPassThruOption;
+#include "WizardRadioJob.h"
 
 const char PROGMEM kTEXTPLAIN[]  = "text/plain";
 const char PROGMEM kTEXTHTML[]   = "text/html";
@@ -142,6 +131,8 @@ static char paramCRC[12] = {""};
 
 ESP8266WebServer    webServer(80);
 MavESP8266Update*   updateCB    = NULL;
+static bool RejectIfWizardRadioBusy(void);
+static bool WizardRadioSaveActive(void);
 bool                started     = false;
 
 // globals
@@ -181,7 +172,12 @@ void handle_update() {
 }
 
 //---------------------------------------------------------------------------------
+/** Send the firmware upload result unless the wizard owns the modem. */
 void handle_upload() {
+    if (RejectIfWizardRadioBusy())
+    {
+        return;
+    }
     webServer.sendHeader("Connection", "close");
     webServer.sendHeader(FPSTR(kACCESSCTL), "*");
     
@@ -203,7 +199,12 @@ void handle_upload() {
 
 // push some notification/s during the firmware update through the soft-serial port...
 
+/** Process a firmware upload chunk when the modem is available. */
 void handle_upload_status() {
+    if (WizardRadioSaveActive())
+    {
+        return;
+    }
     bool success  = true;
     if(!started) {
         started = true;
@@ -841,34 +842,6 @@ void handle_getJSysStatus()
 
 //---------------------------------------------------------------------------------
 
-// returns 200, 201, or 202
-int wiz_param_helper( String ParamID, String ParamVAL, bool save_and_reboot  ) { 
-        
-        // activate remote 900x Network Channel (ID)  and verify  S3:NETID=
-        int retval =    r900x_savesingle_param_and_verify_more("RT", ParamID, ParamVAL, save_and_reboot);
-        int retval2 = 0;
-        if ( retval > 0 ) {  //if remote verified, then activate local 900x Network Channel (ID)  and verify
-           retval2 = r900x_savesingle_param_and_verify_more("AT", ParamID, ParamVAL, save_and_reboot);
-           // if it failed, retry, because the remote already succeeded and the local should too.
-           if ( retval2 < 0 ) { 
-            retval2 = r900x_savesingle_param_and_verify_more("AT", ParamID, ParamVAL, save_and_reboot);
-           }
-           if ( retval2 > 0 ) { 
-              return 200;
-           }
-        }
-        // saving to remote failed, advise of that as a priority       
-        if ( retval < 0 ) {
-            return 201;
-        }
-        // saving to local failed, advise of that otherwise.         
-        if ( retval2 < 0 ) {
-            return 202;
-        }
-    return -1; //should never be returned, but needed to quieten compiler warnings.
-} 
-//---------------------------------------------------------------------------------
-
 void WebServerSendError(int code, const String& content = String(""))
 {
 	printf("WebServerSendError %d, %s\n", code, content.c_str());
@@ -888,143 +861,58 @@ void WebServerSend(int code, const char* content_type = NULL, const String& cont
 	}
 }
 
-int PassThruSettingToSBUSOutSetting(TPPMSBUSPassThruOption PassThruSelected)
+/** Current wizard save and its retained result. */
+static TWizardRadioJob WizardSaveJob;
+/** @return True while the wizard owns the modem UART. */
+static bool WizardRadioSaveActive(void)
 {
-	switch (PassThruSelected)
-	{
-		default:
-		case DISABLE:
-		case PPM:
-			return 0;
-		case SBUS1:
-			return 1;
-		case SBUS2_12CH:
-			return 2;
-		case SBUS2_18CH:
-			return 3;
-		case SBUS2_1:
-			return 4;
-		case SBUS1_NOFAIL:
-			return 5;
-	}
+    return WizardSaveJob.IsActive();
 }
 
-bool SetParamReturnWebErrorIfFailed(bool Remote, String ID, int Value, bool SaveAndReboot,
-		int ErrorCode, String &message, int QTYTries)
+/** Report progress or the retained result for the requested save ID. */
+static void HandleWizardSaveStatus(void)
 {
-	String Prefix = Remote ? "RT" : "AT";
-	String ValueAsString = String(Value);
-
-    int retval = r900x_savesingle_param_and_verify_more_with_retry(Prefix,
-    		ID, ValueAsString, SaveAndReboot, QTYTries);
-    if ( retval < 0 ) {  //if remote verified, then activate local 900x Network Channel (ID)  and verify
-            message += "FAILED param saving to ";
-            message += (Remote ? "REMOTE" : "LOCAL");
-			message += " 900x radio. ";
-			message += Prefix + " " + ID + "->"+ValueAsString;
-            setNoCacheHeaders();
-            debug_serial_println(message);
-            WebServerSend(ErrorCode, FPSTR(kTEXTHTML), message);
-            return false;
+    setNoCacheHeaders();
+    if (WizardSaveJob.GetId().length() == 0 || webServer.arg("id") != WizardSaveJob.GetId())
+    {
+        webServer.send(404, kTEXTPLAIN, "UNKNOWN");
+    }
+    else if (WizardSaveJob.IsActive())
+    {
+        webServer.send(200, kTEXTPLAIN, String("RUNNING ") + WizardSaveJob.GetStage());
     }
     else
     {
-    	return true;
+        webServer.send(200, kTEXTPLAIN, WizardSaveJob.GetResult());
     }
 }
 
-class TPin
-{
-public:
-	TPin(String Function1Param, String Function2Param);
-	typedef enum
-	{
-		DISABLE,
-		FUNCTION1,
-		FUNCTION2
-	} TFunction;
-	void SetFunction(TFunction Function);
-	void SetFunction(TFunction Function, int FunctionNumber);
-	bool SetParamsReturnWebErrorIfFailed(bool Remote, bool SaveAndReboot,
-			int ErrorCode, String &message, int QTYTries);
-private:
-	String _Function1Param;
-	String _Function2Param;
-	TFunction _Function;
-	int _FunctionNumber;
-};
-
-TPin::TPin(String Function1Param, String Function2Param)
-	: _Function1Param(Function1Param),
-	  _Function2Param(Function2Param)
-{
-}
-
-void TPin::SetFunction(TFunction Function)
-{
-	SetFunction(Function, 1);
-}
-
-void TPin::SetFunction(TFunction Function, int FunctionNumber)
-{
-	_Function = Function;
-	_FunctionNumber = FunctionNumber;
-}
-
-bool TPin::SetParamsReturnWebErrorIfFailed(bool Remote, bool SaveAndReboot,
-		int ErrorCode, String &message, int QTYTries)
-{
-	switch (_Function)
-	{
-		default:
-		case DISABLE:
-			return SetParamReturnWebErrorIfFailed(Remote, _Function1Param, 0, false, ErrorCode, message, QTYTries) &&
-					SetParamReturnWebErrorIfFailed(Remote, _Function2Param, 0, SaveAndReboot, ErrorCode, message, QTYTries);
-			break;
-		case FUNCTION1:
-			return SetParamReturnWebErrorIfFailed(Remote, _Function2Param, 0, false, ErrorCode, message, QTYTries) &&
-					SetParamReturnWebErrorIfFailed(Remote, _Function1Param, _FunctionNumber, SaveAndReboot, ErrorCode, message, QTYTries);
-			break;
-		case FUNCTION2:
-			return SetParamReturnWebErrorIfFailed(Remote, _Function1Param, 0, false, ErrorCode, message, QTYTries) &&
-					SetParamReturnWebErrorIfFailed(Remote, _Function2Param, _FunctionNumber, SaveAndReboot, ErrorCode, message, QTYTries);
-			break;
-	}
-}
-
-
 /**
- * Apply a wizard setting to the remote radio first, then the local radio.
- *
- * @param ID Radio parameter identifier or command, such as &F.
- * @param Value Text value to send. Use an empty string for &F.
- * @param SaveAndReboot Whether to persist the change and reboot immediately.
- * @param FailureMessage Text to send to the browser if either radio fails.
- * @return True if both radios accepted the operation. False after sending an error reply.
+ * Reject a request that would interfere with an active wizard save.
+ * @return True if an HTTP 503 response was sent.
  */
-static bool SaveWizardRadioSetting(String ID, String Value, bool SaveAndReboot, const char *FailureMessage)
+static bool RejectIfWizardRadioBusy(void)
 {
-    int result = wiz_param_helper(ID, Value, SaveAndReboot);
-    if (result == 200)
-        return true;
-
-    setNoCacheHeaders();
-    WebServerSend(result, FPSTR(kTEXTHTML), String(FailureMessage) +
-        (result == 201 ? " (remote radio)" : result == 202 ? " (local radio)" : ""));
-    return false;
+    if (WizardSaveJob.IsActive())
+    {
+        webServer.send(503, kTEXTPLAIN, "Radio configuration is in progress.");
+    }
+    return WizardSaveJob.IsActive();
 }
 
 /**
  * Handle a wizard POST to /wiz using the submitted page number and form fields.
  *
- * Page 4 validates and stages network ID, encryption, passthrough and failsafe
- * settings on both radios before committing. It saves and reboots the remote
- * radio first while the local radio can still reach it on the original link.
- * A staging failure skips the commit. A failure after the remote commit can
- * leave the radios on different settings. The result is sent through webServer.
+ * Page 4 validates and queues both radios' settings, then replies with HTTP
+ * 202. The cooperative job commits the remote radio first. The client reads
+ * the final result from /wiz/status using the request ID.
  */
-void handle_wiz_save()
+void handle_wiz_save(void)
 {
+    if (RejectIfWizardRadioBusy())
+    {
+        return;
+    }
     debug_serial_println("handle_wiz_save()");
     gWizSaveReplyRequired = true;
 
@@ -1072,95 +960,40 @@ void handle_wiz_save()
         return;
 
     }    
-    if (page == 4) {
-        String encryption = webServer.arg("localEE");
-        String key = webServer.arg("localE");
-        String networkID = webServer.arg("localC");
-        String mode = webServer.arg(PPM_PASSTHRU_WEB_ARG);
-        networkID.trim();
-        if (networkID.length() == 0 || networkID.length() > 3 ||
-            strspn(networkID.c_str(), "0123456789") != (size_t)networkID.length() ||
-            networkID.toInt() > 255 || (encryption != "0" && encryption != "1") ||
-            (encryption == "1" && (key.length() != 32 || strspn(key.c_str(), "0123456789abcdefABCDEF") != 32)) ||
-            mode.length() != 1 || mode[0] < '0' || mode[0] > '6') {
+    if (page == 4)
+    {
+        String Encryption = webServer.arg("localEE");
+        String Key = webServer.arg("localE");
+        String NetworkId = webServer.arg("localC");
+        String Mode = webServer.arg(PPM_PASSTHRU_WEB_ARG);
+        NetworkId.trim();
+        if (NetworkId.length() == 0 || NetworkId.length() > 3 ||
+            strspn(NetworkId.c_str(), "0123456789") != (size_t)NetworkId.length() ||
+            NetworkId.toInt() > 255 || (Encryption != WIZARD_SETTING_OFF && Encryption != WIZARD_SETTING_ON) ||
+            (Encryption == WIZARD_SETTING_ON && (Key.length() != 32 || strspn(Key.c_str(), "0123456789abcdefABCDEF") != 32)) ||
+            Mode.length() != 1 || Mode[0] < '0' || Mode[0] > '6') {
             setNoCacheHeaders();
             WebServerSend(203, FPSTR(kTEXTHTML), "FAILED: invalid Network ID, encryption, or passthrough settings.");
             return;
         }
 
-        SPIFFS.remove(RFD_REM_PAR);
-        SPIFFS.remove(RFD_LOC_PAR);
-
-        if (!SaveWizardRadioSetting("&F", "", false, "FAILED to factory-default radio.") ||
-            !SetParamReturnWebErrorIfFailed(false, PARAM_STATLED_STR, 1, false, 202, message, 2) ||
-            !SaveWizardRadioSetting(PARAM_NETID_STR, String(networkID.toInt()), false, "FAILED to set Network ID.") ||
-            !SaveWizardRadioSetting(PARAM_ENCRYPT_STR, encryption, false, "FAILED to set encryption mode.") ||
-            (encryption == "1" && !SaveWizardRadioSetting("&E", key, false, "FAILED to set encryption key.")))
-            return;
-
-    	TPPMSBUSPassThruOption PassThruSelected =
-    			(TPPMSBUSPassThruOption)mode.toInt();
-    	int Failsafe = PassThruSelected != DISABLE && PassThruSelected != SBUS1_NOFAIL &&
-            webServer.arg(SBUS_PPM_FAILSAFE_WEB_ARG) == "1";
-    	TPin RemotePassThru(PARAM_RCOUT_STR, PARAM_SBUSOUT_STR);
-    	TPin LocalPassThru(PARAM_RCIN_STR, PARAM_SBUSIN_STR);
-
-    	switch (PassThruSelected)
-    	{
-    		case DISABLE:
-    			RemotePassThru.SetFunction(TPin::TFunction::DISABLE);
-    			LocalPassThru.SetFunction(TPin::TFunction::DISABLE);
-    			break;
-    		case PPM:
-    			RemotePassThru.SetFunction(TPin::TFunction::FUNCTION1);
-    			LocalPassThru.SetFunction(TPin::TFunction::FUNCTION1);
-    			break;
-    		case SBUS1:
-    		case SBUS2_12CH:
-    		case SBUS2_18CH:
-    		case SBUS2_1:
-    		case SBUS1_NOFAIL:
-    			RemotePassThru.SetFunction(TPin::TFunction::FUNCTION2, PassThruSettingToSBUSOutSetting(PassThruSelected));
-    			LocalPassThru.SetFunction(TPin::TFunction::FUNCTION2);
-    			break;
-    	}
-
-        int boardRevision = r900x_readsingle_param("RT", "I4");
-        if (boardRevision < 0) {
-            setNoCacheHeaders();
-            WebServerSend(201, FPSTR(kTEXTHTML), "FAILED to read remote radio board revision.");
-            return;
-        }
-        if ((boardRevision >= 10 &&
-             !SaveWizardRadioSetting(PARAM_FRAMELEN_STR, "4000", false, "FAILED to set frame length.")) ||
-            !SaveWizardRadioSetting(PARAM_AIR_SPEED_STR, "125", false, "FAILED to set air speed."))
-            return;
-
-        if (RemotePassThru.SetParamsReturnWebErrorIfFailed(true, false, 201, message, 1) &&
-            SetParamReturnWebErrorIfFailed(true, PARAM_SBUS_PPM_FAILSAFE, Failsafe, false, 201, message, 1) &&
-            LocalPassThru.SetParamsReturnWebErrorIfFailed(false, false, 202, message, 2))
+        String Ticket = webServer.arg("job");
+        if (Ticket.length() != 32 || strspn(Ticket.c_str(), "0123456789abcdef") != 32)
         {
-            // Commit remotely while the local radio is still on the original link.
-            if (!r900x_save_and_reboot("RT")) {
-                setNoCacheHeaders();
-                WebServerSend(201, FPSTR(kTEXTHTML), "FAILED to save remote radio settings.");
-                return;
-            }
-            if (!r900x_save_and_reboot("AT")) {
-                setNoCacheHeaders();
-                WebServerSend(202, FPSTR(kTEXTHTML), "FAILED to save local radio settings after rebooting the remote radio.");
-                return;
-            }
-            if (encryption == "1") {
-                File encfile = SPIFFS.open(RFD_ENC_KEY, "w");
-                encfile.println(key);
-                encfile.close();
-            }
-            message = "SUCCESS settings saved to both radios.";
-            setNoCacheHeaders();
-            debug_serial_println(message);
-            WebServerSend(200, FPSTR(kTEXTHTML), message);
+            webServer.send(400, kTEXTPLAIN, "FAILED: missing or invalid save ID.");
+            return;
         }
+        if (Ticket != WizardSaveJob.GetId())
+        {
+            SPIFFS.remove(RFD_REM_PAR);
+            SPIFFS.remove(RFD_LOC_PAR);
+            auto Passthrough = static_cast<TPPMSBUSPassThruOption>(Mode.toInt());
+            bool Failsafe = Passthrough != DISABLE && Passthrough != SBUS1_NOFAIL &&
+                webServer.arg(SBUS_PPM_FAILSAFE_WEB_ARG) == WIZARD_SETTING_ON;
+            WizardSaveJob.Start(Ticket, String(NetworkId.toInt()), Encryption, Key, Passthrough, Failsafe);
+        }
+        setNoCacheHeaders();
+        webServer.send(202, kTEXTPLAIN, "ACCEPTED");
         return;
     }
 
@@ -1213,8 +1046,13 @@ void handle_wiz_save()
     //}
 }
 
+/** Apply the submitted radio test settings unless a wizard save is active. */
 void handle_test_save() // accept updated param/s via POST, save them, then display standard 'edit' form with new data.
 {
+    if (RejectIfWizardRadioBusy())
+    {
+        return;
+    }
     debug_serial_println("handle_wiz_test()");
     if(webServer.args() == 0) {
         // no args, just return 200/ok
@@ -1442,8 +1280,13 @@ void handle_test_save() // accept updated param/s via POST, save them, then disp
 }
 
 //---------------------------------------------------------------------------------
+/** Save submitted TXMOD settings unless a wizard save is active. */
 void handle_setParameters() // accept updated param/s via POST, save them, then display standard 'edit' form with new data.
 {
+    if (RejectIfWizardRadioBusy())
+    {
+        return;
+    }
     debug_serial_println("handle_setParameters()");
     if(webServer.args() == 0) {
         returnFail(kBADARG);
@@ -1551,8 +1394,13 @@ void handle_setParameters() // accept updated param/s via POST, save them, then 
 }
 
 //---------------------------------------------------------------------------------
+/** Reply to the browser and restart the TXMOD when the modem is available. */
 static void handle_reboot()
 {
+    if (RejectIfWizardRadioBusy())
+    {
+        return;
+    }
     debug_serial_println("handle_reboot()");
     String message = FPSTR(kHEADER);
     message += "rebooting ...</body>\n";
@@ -1591,7 +1439,12 @@ static void handle_update_html()
 
 }
 
+/** Handle an uploaded filesystem file when the wizard is idle. */
 void handleFileUpload() {
+    if (WizardRadioSaveActive())
+    {
+        return;
+    }
     debug_serial_println("handleFileUpload()");
     //debug_serial_println("handleFileUpload 0: "); 
   if (webServer.uri() != "/edit") {
@@ -1656,7 +1509,12 @@ void handle900xParamList() {
 }
 
 // /prefresh
+/** Refresh cached modem parameters when the wizard is idle. */
 void handle900xParamRefresh() { 
+    if (RejectIfWizardRadioBusy())
+    {
+        return;
+    }
     debug_serial_println("handle900xParamRefresh()");
     String type = webServer.arg("type");
 
@@ -1764,7 +1622,12 @@ void handleFileCreate() {
   path = String();
 }
 
+/** Apply submitted modem parameters when the wizard is idle. */
 void handle900xParamSave() { 
+    if (RejectIfWizardRadioBusy())
+    {
+        return;
+    }
     debug_serial_println("handle900xParamSave()");
   if (webServer.args() == 0) {
     return webServer.send(500, kTEXTPLAIN, "BAD ARGS");
@@ -1847,6 +1710,7 @@ MavESP8266Httpd::begin(MavESP8266Update* updateCB_)
     webServer.on("/updatepage",       handle_update_html); // presents a webpage that then might upload a binary to the /upload endpoint via POST
 
     webServer.on("/wiz", handle_wiz_save); 
+    webServer.on("/wiz/status", HTTP_GET, HandleWizardSaveStatus);
     webServer.on("/test", handle_test_save); 
 
 //    webServer.on("/save900xparams",         save900xparams); // see /psave
@@ -1929,12 +1793,21 @@ MavESP8266Httpd::begin(MavESP8266Update* updateCB_)
     //swSer.printf("HTTPUpdateServer ready! Open http://%s.local/update in your browser\n", webupdatehost);
 }
 
-//---------------------------------------------------------------------------------
-//-- Initialize
+/** Service one HTTP request and advance the cooperative wizard save. */
 void
-MavESP8266Httpd::checkUpdates()
+MavESP8266Httpd::checkUpdates(void)
 {
     webServer.handleClient();
+    WizardSaveJob.Tick();
+}
+
+/**
+ * Check whether normal modem users should defer serial access.
+ * @return True while the wizard owns the modem UART.
+ */
+bool MavESP8266Httpd::WizardSaveActive(void) const
+{
+    return WizardRadioSaveActive();
 }
 
 String mac2String(byte ar[]){

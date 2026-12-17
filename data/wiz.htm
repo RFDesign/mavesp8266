@@ -74,8 +74,8 @@ input.invalid {background-color: #ffdddd}/* Mark input boxes that gets an error 
                 <p>Please ensure your RC sticks and switches are set in the position you want for FAILSAFE. If using an Autopilot, we recommend RTL or Return-To-Launch. If not, we recommend settings that will keep your aircraft in slow circling stable flight for as long as possible.</p>
                 <p>Press one of the buttons below, then "Next" to save.</p>
     <input placeholder="Remote Radio PPM/SBUS FailSafe Default..." oninput="this.className = ''" name="remoteDefaultPPM" id="remoteDefaultPPM" style="display:none">
-    <p><button type="button" id="rs" onclick="doppmfailsafe(1)">Yes, Record PPM/SBUS stream for PPM/SBUS Failsafe for me when "Next" is clicked.</button>
-    <button type="button" id="rs" onclick="doppmfailsafe(0)">No, I am not using that feature.</button></p>
+    <p><button type="button" id="rs" onclick="SetFailsafeRecording(1)">Yes, Record PPM/SBUS stream for PPM/SBUS Failsafe for me when "Next" is clicked.</button>
+    <button type="button" id="rs" onclick="SetFailsafeRecording(0)">No, I am not using that feature.</button></p>
   </div>
   <div class="tab"><p>Remember to test your failsafe settings before operating.</p>
                    <p>Please do not turn off the TXMOD.</p>
@@ -85,8 +85,8 @@ input.invalid {background-color: #ffdddd}/* Mark input boxes that gets an error 
   </div>
   <div style="overflow:auto;">
     <div style="float:right;margin-top:10px">
-      <button type="button" id="prevBtn" onclick="attemptNextPrev(-1)">Previous</button>
-      <button type="button" id="nextBtn" onclick="attemptNextPrev(1)">Next</button>
+      <button type="button" id="prevBtn" onclick="AttemptNextPrev(-1)">Previous</button>
+      <button type="button" id="nextBtn" onclick="AttemptNextPrev(1)">Next</button>
     </div>
   </div>
   <!-- Circles which indicates the steps of the form: -->
@@ -140,44 +140,29 @@ function showTab(n) {
 
 }
 
-var direction;
 /**
- * Navigate the wizard after validating the current step on forward moves.
+ * Navigate locally or submit the current step for saving.
  *
- * Steps 2 and 3 keep their values in the form. Step 4 submits those values
- * together with the passthrough settings before advancing.
- *
- * @param {number} n Direction. Use 1 for Next or -1 for Previous.
+ * @param {number} Direction - Use 1 for Next or -1 for Previous.
  * @returns {false|undefined} False if validation fails, otherwise undefined.
  */
-function attemptNextPrev(n) { 
-
-
-  // Exit the function if any field in the current tab is invalid:
-  if (n == 1 && !validateForm()) return false;
-
-  direction = n; // save for after ajax so we know whih direction to move.
-  if (n === 1 && (currentTab === 1 || currentTab === 2)) {
-    nextPrev(n);
-    return;
-  }
-
-  // make Next button say "working"...
-  if ( n == 1 ) {  // forward
-      document.getElementById("nextBtn").innerHTML = "Working...";
-
-   // attempt ajax to server and this will hook the showTab to be done on return from that.
-   // saveTab = currentTab; // incase we need to stay on current tab.
-   // currentTab = currentTab + n; // try to increment/decrement
-   sendData(currentTab + n);
-  }
-  if ( n == -1 ) {  // back
-      document.getElementById("prevBtn").innerHTML = "Working...";
-
-   // don't attempt to hit the server on "previous" button, just change tab immediately
-    nextPrev(direction);
-  }
-} 
+function AttemptNextPrev(Direction)
+{
+    var Invalid = Direction === 1 && !validateForm();
+    if (!Invalid)
+    {
+        if (Direction === -1 || currentTab === 1 || currentTab === 2)
+        {
+            nextPrev(Direction);
+        }
+        else
+        {
+            document.getElementById(NEXT_BUTTON_ID).textContent = "Working...";
+            SendData(currentTab + Direction);
+        }
+    }
+    return Invalid ? false : undefined;
+}
 
 function unfade(element) {
     var op = 0.1;  // initial opacity
@@ -368,107 +353,298 @@ function doppm(state) {
 
 /**
  * Set whether the wizard should record the current PPM/SBUS failsafe values.
- * @param {number} state Use 1 to record or 0 to skip.
- * @returns {void}
+ *
+ * @param {number} State - Use 1 to record or 0 to skip.
  */
-function doppmfailsafe(state) {
-    var mode = document.getElementById("PassThruSelect").value;
-    var recordFailsafe = state === 1 && mode !== "0";
-    document.getElementById("remoteDefaultPPM").value = recordFailsafe ? "1" : "0";
-
-    if (state === 1 && mode === "0") {
-        alert_window("PPM/SBUS passthrough is disabled on the previous page. Enable it to record failsafe values.", "Change the PPM/SBUS passthrough setting or click \"No\".");
+function SetFailsafeRecording(State)
+{
+    var Mode = document.getElementById(PASSTHROUGH_SELECT_ID).value;
+    var RecordFailsafe = State === 1 && Mode !== PASSTHROUGH_DISABLED;
+    document.getElementById("remoteDefaultPPM").value = RecordFailsafe ? "1" : "0";
+    if (State === 1 && Mode === PASSTHROUGH_DISABLED)
+    {
+        alert_window("PPM/SBUS passthrough is disabled on the previous page. Enable it to record failsafe values.",
+                     "Change the PPM/SBUS passthrough setting or click \"No\".");
     }
 }
 function dotest() { 
     document.getElementById("confirmtest").value =  "Yes";
 }
 
-// Access the form element...
-var form = document.getElementById("regForm");
+/** Wizard form used to collect settings across steps. */
+const WIZARD_FORM = document.getElementById("regForm");
+/** Endpoint for wizard submissions. */
+const WIZARD_URL = "/wiz";
+/** HTTP method for submitting wizard settings. */
+const WIZARD_POST_METHOD = "POST";
+/** Navigation button IDs. */
+const NEXT_BUTTON_ID = "nextBtn";
+const PREVIOUS_BUTTON_ID = "prevBtn";
+/** Passthrough dropdown element ID. */
+const PASSTHROUGH_SELECT_ID = "PassThruSelect";
+/** Dropdown value that disables passthrough. */
+const PASSTHROUGH_DISABLED = "0";
+/** Prefix for successful replies. */
+const SAVE_SUCCESS = "SUCCESS";
+/** Prefix for save failures. */
+const SAVE_FAILURE = "FAILED";
+/** Prefix for progress replies. */
+const SAVE_RUNNING = "RUNNING ";
+/** Timeout for each request in the background save, in milliseconds. */
+const SAVE_REQUEST_TIMEOUT = 8000;
+/** ID of the save being polled, or null while idle. */
+var WizardSaveId = null;
 
 /**
- * POST the current form values to /wiz and advance on a successful reply.
+ * Enable or disable the navigation buttons together.
  *
- * The combined radio save gets a longer timeout. Navigation is disabled
- * while the request is pending so a second click cannot start another save.
- *
- * @param {number} page One-based wizard action sent in the page field.
- * @returns {void}
+ * @param {boolean} Disabled - Whether to disable navigation.
  */
-function sendData(page) {
-
-    var XHR = new XMLHttpRequest();
-    XHR.timeout = page === 4 ? 120000 : 30000;
-    var nextButton = document.getElementById("nextBtn");
-    var prevButton = document.getElementById("prevBtn");
-    nextButton.disabled = prevButton.disabled = true;
-    XHR.addEventListener("loadend", function() {
-      nextButton.disabled = prevButton.disabled = false;
-    });
-    XHR.addEventListener("timeout", function() {
-      noTabChange(direction, "Timed out waiting for the radio settings to save.");
-    });
-    // Bind the FormData object and the form element
-    var FD = new FormData(form);
-    FD.append("page", page);
-    // Define what happens on successful data submission
-    XHR.addEventListener("load", function(event) {
-      //alert(event.target.responseText);
-
-        var t = event.target.responseText;
-        if ( t.startsWith("SUCCESS")) {
-         nextPrev(direction);
-         return;
-        }
-        if ( t.includes("Saved")) {
-         nextPrev(direction);
-         return;
-        }
-        noTabChange(direction,t);
-        return;
-
-    });
-    // Define what happens in case of error
-    XHR.addEventListener("error", function(event) {
-      noTabChange(direction, event.message || "Could not reach the TXMOD.");
-    });
-    // Set up our request
-    XHR.open("POST", "/wiz");
-    // The data sent is what the user provided in the form
-    XHR.send(FD);
-};
-
-
-/**
- * Synchronize the Failsafe checkbox with the selected passthrough mode.
- *
- * Disable and SBUS1_NOFAIL clear and disable the checkbox. Disabled inputs
- * are omitted from the form submission.
- *
- * @returns {void}
- */
-function updateSBUSPPMFailsafe() {
-  var mode = document.getElementById("PassThruSelect").value;
-  var failsafe = document.getElementById("SBUSPPMFailsafe");
-  failsafe.disabled = mode === "0" || mode === "6";
-  if (failsafe.disabled) {
-    failsafe.checked = false;
-  }
+function SetNavigationDisabled(Disabled)
+{
+    document.getElementById(NEXT_BUTTON_ID).disabled = Disabled;
+    document.getElementById(PREVIOUS_BUTTON_ID).disabled = Disabled;
 }
 
-// on-page-load setup this....
-window.addEventListener("load", function () {
-  document.getElementById("PassThruSelect").addEventListener("change", updateSBUSPPMFailsafe);
-  updateSBUSPPMFailsafe();
+/**
+ * Generate the identifier used to recover a save after a disconnect.
+ *
+ * @returns {string} A 32-character hexadecimal request identifier.
+ */
+function CreateWizardSaveId()
+{
+    var Bytes = new Uint8Array(16);
+    var Id = "";
+    window.crypto.getRandomValues(Bytes);
+    for (var Byte of Bytes)
+    {
+        Id += Byte.toString(16).padStart(2, "0");
+    }
+    return Id;
+}
 
-  // ...and take over its submit event for that too. 
-  form.addEventListener("submit", function (event) {
-    event.preventDefault();
+/**
+ * Restore navigation and show the result of the background save.
+ *
+ * @param {string} Message - Final success or failure message.
+ */
+function FinishWizardSave(Message)
+{
+    WizardSaveId = null;
+    SetNavigationDisabled(false);
+    if (Message.startsWith(SAVE_SUCCESS))
+    {
+        nextPrev(1);
+    }
+    else
+    {
+        noTabChange(1, Message);
+    }
+}
 
-    sendData(6);
-  });
-});
+/** Show the disconnected state and schedule another status request. */
+function RetryWizardStatus()
+{
+    document.getElementById(NEXT_BUTTON_ID).textContent = "Waiting to reconnect...";
+    setTimeout(PollWizardStatus, 2000);
+}
+
+/**
+ * Handle a progress, completion, or unknown-job response.
+ *
+ * @param {ProgressEvent} Event - Request completion event. Never null.
+ */
+function HandleWizardStatus(Event)
+{
+    var Request = Event.target;
+    var Message = Request.responseText;
+    if (Request.status === 200 && Message.startsWith(SAVE_RUNNING))
+    {
+        document.getElementById(NEXT_BUTTON_ID).textContent = Message.slice(SAVE_RUNNING.length) + "...";
+        setTimeout(PollWizardStatus, 1000);
+    }
+    else if (Request.status === 200 && (Message.startsWith(SAVE_SUCCESS) || Message.startsWith(SAVE_FAILURE + ":")))
+    {
+        FinishWizardSave(Message);
+    }
+    else if (Request.status === 404)
+    {
+        FinishWizardSave("Save result unknown. Verify both radios before retrying.");
+    }
+    else
+    {
+        RetryWizardStatus();
+    }
+}
+
+/** Request the current save status without resending the settings. */
+function PollWizardStatus()
+{
+    var Request = new XMLHttpRequest();
+    Request.open("GET", WIZARD_URL + "/status?id=" + WizardSaveId);
+    Request.timeout = SAVE_REQUEST_TIMEOUT;
+    Request.onload = HandleWizardStatus;
+    Request.onerror = RetryWizardStatus;
+    Request.ontimeout = RetryWizardStatus;
+    Request.send();
+}
+
+/**
+ * Poll after acceptance or report why the TXMOD rejected the request.
+ *
+ * @param {ProgressEvent} Event - Request completion event. Never null.
+ */
+function HandleWizardSaveAcceptance(Event)
+{
+    var Request = Event.target;
+    if (Request.status === 202)
+    {
+        PollWizardStatus();
+    }
+    else
+    {
+        FinishWizardSave(Request.responseText.startsWith(SAVE_FAILURE) ? Request.responseText :
+                         "The TXMOD could not start this save.");
+    }
+}
+
+/**
+ * Submit the accumulated settings and retain the ID for status polling.
+ *
+ * @param {FormData} Settings - The accumulated wizard settings. Must not be null.
+ */
+function StartWizardSave(Settings)
+{
+    WizardSaveId = CreateWizardSaveId();
+    Settings.set("job", WizardSaveId);
+    SetNavigationDisabled(true);
+
+    var Request = new XMLHttpRequest();
+    Request.open(WIZARD_POST_METHOD, WIZARD_URL);
+    Request.timeout = SAVE_REQUEST_TIMEOUT;
+    Request.onload = HandleWizardSaveAcceptance;
+    // A lost acknowledgement is resolved by polling the same ID.
+    Request.onerror = PollWizardStatus;
+    Request.ontimeout = PollWizardStatus;
+    Request.send(Settings);
+}
+
+/**
+ * Advance after a successful reply to an ordinary wizard step.
+ *
+ * @param {ProgressEvent} Event - Request completion event. Never null.
+ */
+function HandleWizardStepReply(Event)
+{
+    var Message = Event.target.responseText;
+    if (Message.startsWith(SAVE_SUCCESS) || Message.includes("Saved"))
+    {
+        nextPrev(1);
+    }
+    else
+    {
+        noTabChange(1, Message);
+    }
+}
+
+/** Restore navigation when an ordinary wizard request ends. */
+function FinishWizardStepRequest()
+{
+    SetNavigationDisabled(false);
+}
+
+/** Report a timeout from an ordinary wizard request. */
+function HandleWizardStepTimeout()
+{
+    noTabChange(1, "Timed out waiting for the radio settings to save.");
+}
+
+/**
+ * Report a transport failure from an ordinary wizard request.
+ *
+ * @param {ProgressEvent} Event - Request error event. Never null.
+ */
+function HandleWizardStepError(Event)
+{
+    noTabChange(1, Event.message || "Could not reach the TXMOD.");
+}
+
+/**
+ * Send an ordinary wizard step and attach its response handlers.
+ *
+ * @param {FormData} Settings - Form values including the step number. Must not be null.
+ */
+function SendWizardStep(Settings)
+{
+    var Request = new XMLHttpRequest();
+    Request.open(WIZARD_POST_METHOD, WIZARD_URL);
+    Request.timeout = 30000;
+    Request.onload = HandleWizardStepReply;
+    Request.onloadend = FinishWizardStepRequest;
+    Request.ontimeout = HandleWizardStepTimeout;
+    Request.onerror = HandleWizardStepError;
+    SetNavigationDisabled(true);
+    Request.send(Settings);
+}
+
+/**
+ * Submit a wizard step, using background save and polling for step 4.
+ *
+ * @param {number} Page - One-based wizard action sent in the page field.
+ */
+function SendData(Page)
+{
+    if (WizardSaveId === null)
+    {
+        var Settings = new FormData(WIZARD_FORM);
+        Settings.append("page", Page);
+        if (Page === 4)
+        {
+            StartWizardSave(Settings);
+        }
+        else
+        {
+            SendWizardStep(Settings);
+        }
+    }
+}
+
+/** Clear and disable the Failsafe checkbox for Disable and SBUS1_NOFAIL. */
+function UpdateFailsafeCheckbox()
+{
+    var Mode = document.getElementById(PASSTHROUGH_SELECT_ID).value;
+    var Failsafe = document.getElementById("SBUSPPMFailsafe");
+    Failsafe.disabled = Mode === PASSTHROUGH_DISABLED || Mode === "6";
+    if (Failsafe.disabled)
+    {
+        Failsafe.checked = false;
+    }
+}
+
+/**
+ * Route form submission through the wizard's Next button.
+ *
+ * @param {SubmitEvent} Event - Form submission event. Never null.
+ */
+function HandleWizardSubmit(Event)
+{
+    Event.preventDefault();
+    var NextButton = document.getElementById(NEXT_BUTTON_ID);
+    if (!NextButton.disabled)
+    {
+        NextButton.click();
+    }
+}
+
+/** Initialize the passthrough and form submission handlers. */
+function InitializeWizardControls()
+{
+    document.getElementById(PASSTHROUGH_SELECT_ID).addEventListener("change", UpdateFailsafeCheckbox);
+    UpdateFailsafeCheckbox();
+    WIZARD_FORM.addEventListener("submit", HandleWizardSubmit);
+}
+
+window.addEventListener("load", InitializeWizardControls);
 
 </script>
 </div>

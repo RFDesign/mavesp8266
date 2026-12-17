@@ -254,10 +254,10 @@ int r900x_readsingle_param(String prefix, String ParamID) {
  * Numeric settings already at the requested value can skip the write.
  * Factory reset and encryption key commands always run.
  *
- * @param prefix "AT" for the local radio or "RT" for the remote radio.
- * @param ParamID Parameter identifier or command, such as &F or &E.
- * @param ParamVAL Value to send. Use an empty string for &F.
- * @param save_and_reboot True to commit and reboot after applying the setting.
+ * @param prefix - "AT" for the local radio or "RT" for the remote radio.
+ * @param ParamID - Parameter identifier or command, such as &F or &E.
+ * @param ParamVAL - Value to send. Use an empty string for &F.
+ * @param save_and_reboot - True to commit and reboot after applying the setting.
  * @return 1 if already set, 2 if saved and reboot requested, or 3 if staged.
  *         Negative values indicate command-mode (-1), write (-2), or save (-3) failure.
  */
@@ -348,7 +348,7 @@ int r900x_savesingle_param_and_verify_more(String prefix, String ParamID, String
  *
  * @pre The local radio is already in command mode. For RT commands, the
  *      remote radio must still be reachable on the current link.
- * @param prefix "AT" for the local radio or "RT" for the remote radio.
+ * @param prefix - "AT" for the local radio or "RT" for the remote radio.
  * @return True if the save was acknowledged and the reboot command was sent.
  *         False if no save acknowledgement was received after five attempts.
  */

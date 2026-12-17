@@ -486,7 +486,17 @@ void force_vehicle_datastream(){
 
 //---------------------------------------------------------------------------------
 //-- Main Loop
-void loop() {
+/** Service the wizard exclusively while it owns the UART, otherwise run normal application tasks. */
+void loop(void)
+{
+    if (updateServer.WizardSaveActive())
+    {
+        updateServer.checkUpdates();
+        MDNS.update();
+        delay(0);
+        return;
+    }
+
     static long time_next = 0;
 
     if(millis() > time_next){
@@ -530,6 +540,10 @@ void loop() {
     }
 
     updateServer.checkUpdates(); // aka webserver.handleClient()
+    if (updateServer.WizardSaveActive())
+    {
+        return;
+    }
 
     MDNS.update();
 

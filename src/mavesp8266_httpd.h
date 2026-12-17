@@ -51,7 +51,9 @@ class MavESP8266Httpd {
 public:
     MavESP8266Httpd();
     void    begin           (MavESP8266Update* updateCB);
-    void    checkUpdates    ();
+    void    checkUpdates    (void);
+    /** @return True while the wizard owns the modem UART. */
+    bool    WizardSaveActive(void) const;
 };
 
 String half_mac2String(byte ar[]);
